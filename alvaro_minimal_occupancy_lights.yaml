@@ -1,0 +1,305 @@
+blueprint:
+  name: Alvaro - Minimal Occupancy Lights
+  description: >
+    Compact occupancy/contact light automation with optional ambient lux gate,
+    optional night mode targets, and day/night brightness.
+  domain: automation
+  input:
+    trigger_sensors:
+      name: Trigger sensors (motion/contact)
+      selector:
+        entity:
+          domain: binary_sensor
+          multiple: true
+
+    primary_light_targets:
+      name: Primary light targets
+      default: {}
+      selector:
+        target:
+          entity:
+            domain: light
+
+    primary_switch_targets:
+      name: Primary switch targets (optional)
+      default: {}
+      selector:
+        target:
+          entity:
+            domain: switch
+
+    off_delay_seconds:
+      name: Turn-off delay (seconds)
+      default: 120
+      selector:
+        number:
+          min: 30
+          max: 1800
+          step: 5
+          mode: box
+          unit_of_measurement: s
+
+    use_ambient_gate:
+      name: Use ambient lux gate
+      default: true
+      selector:
+        boolean: {}
+
+    ambient_sensor:
+      name: Ambient lux sensor (required if gate enabled)
+      default: null
+      selector:
+        entity:
+          domain: sensor
+
+    lux_turn_on_below:
+      name: Lux threshold to allow turn ON
+      default: 80
+      selector:
+        number:
+          min: 0
+          max: 500
+          step: 1
+          mode: box
+          unit_of_measurement: lx
+
+    day_brightness_pct:
+      name: Day brightness (%)
+      default: 100
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: '%'
+
+    day_transition_s:
+      name: Day transition (seconds)
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 1
+          mode: slider
+          unit_of_measurement: s
+
+    use_night_mode:
+      name: Enable night mode
+      default: false
+      selector:
+        boolean: {}
+
+    night_start:
+      name: Night mode start
+      default: '21:00:00'
+      selector:
+        time: {}
+
+    night_end:
+      name: Night mode end
+      default: '05:30:00'
+      selector:
+        time: {}
+
+    night_require_sun_down:
+      name: Require sun below horizon for night mode
+      default: false
+      selector:
+        boolean: {}
+
+    night_light_targets:
+      name: Night light targets (optional; fallback to primary lights)
+      default: {}
+      selector:
+        target:
+          entity:
+            domain: light
+
+    night_switch_targets:
+      name: Night switch targets (optional; fallback to primary switches)
+      default: {}
+      selector:
+        target:
+          entity:
+            domain: switch
+
+    night_brightness_pct:
+      name: Night brightness (%)
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: '%'
+
+    night_transition_s:
+      name: Night transition (seconds)
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 1
+          mode: slider
+          unit_of_measurement: s
+
+mode: restart
+max_exceeded: silent
+
+trigger:
+  - platform: state
+    entity_id: !input trigger_sensors
+    to: 'on'
+    id: turn_on
+  - platform: state
+    entity_id: !input trigger_sensors
+    to: 'off'
+    for:
+      seconds: !input off_delay_seconds
+    id: turn_off
+
+variables:
+  trigger_sensors: !input trigger_sensors
+  use_ambient_gate: !input use_ambient_gate
+  ambient_sensor: !input ambient_sensor
+  lux_turn_on_below: !input lux_turn_on_below
+  use_night_mode: !input use_night_mode
+  night_start: !input night_start
+  night_end: !input night_end
+  night_require_sun_down: !input night_require_sun_down
+
+  primary_light_targets: !input primary_light_targets
+  primary_switch_targets: !input primary_switch_targets
+  night_light_targets: !input night_light_targets
+  night_switch_targets: !input night_switch_targets
+
+  has_primary_lights: '{{ primary_light_targets | tojson != "{}" }}'
+  has_primary_switches: '{{ primary_switch_targets | tojson != "{}" }}'
+  has_night_lights: '{{ night_light_targets | tojson != "{}" }}'
+  has_night_switches: '{{ night_switch_targets | tojson != "{}" }}'
+
+  lux_now: >
+    {% if ambient_sensor is not none and ambient_sensor != '' %}
+      {{ states(ambient_sensor) | float(9999) }}
+    {% else %}
+      9999
+    {% endif %}
+
+  ambient_ok_to_turn_on: >
+    {{ (not use_ambient_gate) or (lux_now < (lux_turn_on_below | float(80))) }}
+
+  all_sensors_clear: >
+    {{ expand(trigger_sensors) | selectattr('state','eq','on') | list | count == 0 }}
+
+  is_night_window: >
+    {% set start = today_at(night_start) %}
+    {% set end = today_at(night_end) %}
+    {% if start <= end %}
+      {{ start <= now() <= end }}
+    {% else %}
+      {{ now() >= start or now() <= end }}
+    {% endif %}
+
+  night_allowed: >
+    {{ use_night_mode
+       and is_night_window
+       and ((not night_require_sun_down) or is_state('sun.sun', 'below_horizon')) }}
+
+action:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: turn_on
+          - condition: template
+            value_template: '{{ ambient_ok_to_turn_on }}'
+        sequence:
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: '{{ night_allowed }}'
+                sequence:
+                  - choose:
+                      - conditions:
+                          - condition: template
+                            value_template: '{{ has_night_lights }}'
+                        sequence:
+                          - service: light.turn_on
+                            target: !input night_light_targets
+                            data:
+                              brightness_pct: !input night_brightness_pct
+                              transition: !input night_transition_s
+                    default:
+                      - if:
+                          - condition: template
+                            value_template: '{{ has_primary_lights }}'
+                        then:
+                          - service: light.turn_on
+                            target: !input primary_light_targets
+                            data:
+                              brightness_pct: !input night_brightness_pct
+                              transition: !input night_transition_s
+                  - choose:
+                      - conditions:
+                          - condition: template
+                            value_template: '{{ has_night_switches }}'
+                        sequence:
+                          - service: homeassistant.turn_on
+                            target: !input night_switch_targets
+                    default:
+                      - if:
+                          - condition: template
+                            value_template: '{{ has_primary_switches }}'
+                        then:
+                          - service: homeassistant.turn_on
+                            target: !input primary_switch_targets
+            default:
+              - if:
+                  - condition: template
+                    value_template: '{{ has_primary_lights }}'
+                then:
+                  - service: light.turn_on
+                    target: !input primary_light_targets
+                    data:
+                      brightness_pct: !input day_brightness_pct
+                      transition: !input day_transition_s
+              - if:
+                  - condition: template
+                    value_template: '{{ has_primary_switches }}'
+                then:
+                  - service: homeassistant.turn_on
+                    target: !input primary_switch_targets
+
+      - conditions:
+          - condition: trigger
+            id: turn_off
+          - condition: template
+            value_template: '{{ all_sensors_clear }}'
+        sequence:
+          - if:
+              - condition: template
+                value_template: '{{ has_primary_lights }}'
+            then:
+              - service: light.turn_off
+                target: !input primary_light_targets
+          - if:
+              - condition: template
+                value_template: '{{ has_primary_switches }}'
+            then:
+              - service: homeassistant.turn_off
+                target: !input primary_switch_targets
+          - if:
+              - condition: template
+                value_template: '{{ has_night_lights }}'
+            then:
+              - service: light.turn_off
+                target: !input night_light_targets
+          - if:
+              - condition: template
+                value_template: '{{ has_night_switches }}'
+            then:
+              - service: homeassistant.turn_off
+                target: !input night_switch_targets
