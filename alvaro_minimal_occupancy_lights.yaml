@@ -3,6 +3,8 @@ blueprint:
   description: >
     Compact occupancy/contact light automation with optional ambient lux gate,
     optional night mode targets, and day/night brightness.
+    v1.1: Off-phase guarantees turning off all configured targets (primary+night)
+    even if users manually turned those configured lights on during occupancy.
   domain: automation
   input:
     trigger_sensors:
@@ -147,6 +149,15 @@ blueprint:
           mode: slider
           unit_of_measurement: s
 
+    off_all_configured_targets:
+      name: Turn off all configured targets on clear
+      description: >
+        When enabled (recommended), the off phase turns off all configured
+        primary and night targets for this automation.
+      default: true
+      selector:
+        boolean: {}
+
 mode: restart
 max_exceeded: silent
 
@@ -176,6 +187,7 @@ variables:
   primary_switch_targets: !input primary_switch_targets
   night_light_targets: !input night_light_targets
   night_switch_targets: !input night_switch_targets
+  off_all_configured_targets: !input off_all_configured_targets
 
   has_primary_lights: '{{ primary_light_targets | tojson != "{}" }}'
   has_primary_switches: '{{ primary_switch_targets | tojson != "{}" }}'
@@ -278,6 +290,8 @@ action:
             id: turn_off
           - condition: template
             value_template: '{{ all_sensors_clear }}'
+          - condition: template
+            value_template: '{{ off_all_configured_targets }}'
         sequence:
           - if:
               - condition: template
