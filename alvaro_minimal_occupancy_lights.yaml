@@ -5,6 +5,8 @@ blueprint:
     optional night mode targets, and day/night brightness.
     v1.1: Off-phase guarantees turning off all configured targets (primary+night)
     even if users manually turned those configured lights on during occupancy.
+    v1.2: Adds optional active time window and presence blockers to gate turn-on
+    (e.g., only run 07:00-19:00 and only when bed is not occupied).
   domain: automation
   input:
     trigger_sensors:
@@ -40,6 +42,34 @@ blueprint:
           step: 5
           mode: box
           unit_of_measurement: s
+
+    use_active_time_window:
+      name: Use active time window
+      default: false
+      selector:
+        boolean: {}
+
+    active_start:
+      name: Active start time
+      default: '07:00:00'
+      selector:
+        time: {}
+
+    active_end:
+      name: Active end time
+      default: '19:00:00'
+      selector:
+        time: {}
+
+    presence_blockers:
+      name: Presence blocker binary sensors (optional)
+      description: >
+        If any blocker is ON (for example: bed occupied), turn-on is blocked.
+      default: []
+      selector:
+        entity:
+          domain: binary_sensor
+          multiple: true
 
     use_ambient_gate:
       name: Use ambient lux gate
@@ -178,6 +208,10 @@ variables:
   use_ambient_gate: !input use_ambient_gate
   ambient_sensor: !input ambient_sensor
   lux_turn_on_below: !input lux_turn_on_below
+  use_active_time_window: !input use_active_time_window
+  active_start: !input active_start
+  active_end: !input active_end
+  presence_blockers: !input presence_blockers
   use_night_mode: !input use_night_mode
   night_start: !input night_start
   night_end: !input night_end
@@ -204,6 +238,22 @@ variables:
   ambient_ok_to_turn_on: >
     {{ (not use_ambient_gate) or (lux_now < (lux_turn_on_below | float(80))) }}
 
+  is_active_time_window: >
+    {% set start = today_at(active_start) %}
+    {% set end = today_at(active_end) %}
+    {% if start <= end %}
+      {{ start <= now() <= end }}
+    {% else %}
+      {{ now() >= start or now() <= end }}
+    {% endif %}
+
+  time_ok_to_turn_on: >
+    {{ (not use_active_time_window) or is_active_time_window }}
+
+  blockers_clear_to_turn_on: >
+    {{ (presence_blockers | count == 0)
+       or (expand(presence_blockers) | selectattr('state','eq','on') | list | count == 0) }}
+
   all_sensors_clear: >
     {{ expand(trigger_sensors) | selectattr('state','eq','on') | list | count == 0 }}
 
@@ -228,6 +278,10 @@ action:
             id: turn_on
           - condition: template
             value_template: '{{ ambient_ok_to_turn_on }}'
+          - condition: template
+            value_template: '{{ time_ok_to_turn_on }}'
+          - condition: template
+            value_template: '{{ blockers_clear_to_turn_on }}'
         sequence:
           - choose:
               - conditions:
